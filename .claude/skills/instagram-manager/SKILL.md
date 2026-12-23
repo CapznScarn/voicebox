@@ -53,3 +53,11 @@ Commit and push after each change. At most one reel goes out per run, at least 4
 | `waiting_approval` | never posted until approved |
 | `failed` | nothing went live; fix the cause, approve again |
 | `unknown`, or stuck in `publishing` | may be live: check Instagram before changing it by hand |
+
+## Working with the ig-* skills
+
+The `ig-*` skills beside this one come from https://github.com/Jakeschincariol/instagram-agent-skill (MIT, commit d03c56b). They write and judge content; they have no access to the account. Get the numbers for `ig-audit` from `insta.py report`, not from screenshots.
+
+- They keep notes in `~/.claude/instagram/`, which a cloud session loses. Keep those notes in the private queue repository's `notes/` folder and link it first: `mkdir -p ~/.claude && ln -sfn /path/to/queue-repo/notes ~/.claude/instagram`.
+- Their "never publish" lines cover their own drafts. Posting follows the approval rules above.
+- `hookscore.py` is tuned for business hooks and is weak at telling good hooks apart. The account's own results outrank it.
