@@ -122,22 +122,46 @@ def ffmpeg(*args):
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *map(str, args)], check=True)
 
 
-def crop_plan(clip_path, hf_token):
-    """9:16 crop windows from ClipsAI: follows speakers with a token, faces per scene without."""
-    if hf_token:
-        from clipsai import resize
+def detect_scenes(media, min_scene_duration=0.25):
+    """ClipsAI passes a float frame count, which current scenedetect reads as seconds."""
+    from scenedetect import AdaptiveDetector, detect
 
-        return resize(str(clip_path), hf_token, aspect_ratio=(9, 16))
+    frames = max(1, round(min_scene_duration * media.get_frame_rate()))
+    scenes = detect(media.path, AdaptiveDetector(min_scene_len=frames))
+    return [round(scene[1].get_seconds(), 6) for scene in scenes[:-1]]
+
+
+def crop_plan(clip_path, hf_token):
+    """9:16 crop per shot from ClipsAI: follows speakers with a token, faces per scene without.
+
+    Shots without a face get no crop, so they are shown whole.
+    """
+    from clipsai.diarize.pyannote import PyannoteDiarizer
     from clipsai.media.audiovideo_file import AudioVideoFile
     from clipsai.resize.resizer import Resizer
-    from clipsai.resize.vid_proc import detect_scenes
+
+    faceless = []
+
+    class TrackingResizer(Resizer):
+        def _find_first_sec_with_face_for_each_segment(self, *args, **kwargs):
+            segments = super()._find_first_sec_with_face_for_each_segment(*args, **kwargs)
+            faceless.extend((s["start_time"], s["end_time"]) for s in segments if not s["found_face"])
+            return segments
 
     media = AudioVideoFile(str(clip_path))
-    resizer = Resizer()
-    whole = [{"speakers": [0], "start_time": 0.0, "end_time": media.get_duration()}]
-    crops = resizer.resize(media, whole, detect_scenes(media), aspect_ratio=(9, 16))
+    if hf_token:
+        speakers = PyannoteDiarizer(auth_token=hf_token).diarize(media)
+    else:
+        speakers = [{"speakers": [0], "start_time": 0.0, "end_time": media.get_duration()}]
+    resizer = TrackingResizer()
+    crops = resizer.resize(media, speakers, detect_scenes(media), aspect_ratio=(9, 16))
     resizer.cleanup()
-    return crops
+    shots = []
+    for seg in crops.segments:
+        middle = (seg.start_time + seg.end_time) / 2
+        blank = any(a <= middle <= b for a, b in faceless)
+        shots.append([seg.start_time, seg.end_time, None if blank else seg.x, None if blank else seg.y])
+    return shots, [crops.crop_width, crops.crop_height]
 
 
 def render_clip(source, clip, out, hf_token, words, layout):
@@ -151,9 +175,7 @@ def render_clip(source, clip, out, hf_token, words, layout):
             shots = [[0, clip["duration"], None, None]]
             size = None
             if layout != "fit":
-                found = crop_plan(cut, hf_token)
-                shots = [[g.start_time, g.end_time, g.x, g.y] for g in found.segments]
-                size = [found.crop_width, found.crop_height]
+                shots, size = crop_plan(cut, hf_token)
             clip["plan"] = {"range": [clip["start"], clip["end"]], "size": size, "shots": shots}
         shots, size = clip["plan"]["shots"], clip["plan"]["size"]
         n = len(shots)
