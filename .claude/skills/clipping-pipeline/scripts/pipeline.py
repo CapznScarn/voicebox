@@ -147,32 +147,33 @@ def render_clip(source, clip, out, hf_token, words, layout):
         ffmpeg("-ss", clip["start"], "-t", clip["duration"], "-i", source,
                "-map", "0:v:0", "-map", "0:a:0", "-c:v", "libx264", "-crf", 16,
                "-preset", "veryfast", "-c:a", "aac", "-b:a", "192k", cut)
-        segments = []
-        if layout == "fit":
-            # Whole frame over a blurred copy of itself.
-            parts = [
-                "[0:v]split[a][b]",
-                "[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
-                "gblur=sigma=12,scale=1080:1920,setsar=1[bg]",
-                "[b]crop='min(iw,ih*4/3)':ih,scale=1080:-2,setsar=1[fg]",
-                "[bg][fg]overlay=0:(H-h)/2[v]",
-            ]
-        else:
-            plan = crop_plan(cut, hf_token)
-            segments = plan.segments
-            n = len(segments)
-            parts = ["[0:v]split=%d%s" % (n, "".join(f"[s{i}]" for i in range(n)))]
-        for i, seg in enumerate(segments):
+        if clip.get("plan", {}).get("range") != [clip["start"], clip["end"]]:
+            shots = [[0, clip["duration"], None, None]]
+            size = None
+            if layout != "fit":
+                found = crop_plan(cut, hf_token)
+                shots = [[g.start_time, g.end_time, g.x, g.y] for g in found.segments]
+                size = [found.crop_width, found.crop_height]
+            clip["plan"] = {"range": [clip["start"], clip["end"]], "size": size, "shots": shots}
+        shots, size = clip["plan"]["shots"], clip["plan"]["size"]
+        n = len(shots)
+        parts = ["[0:v]split=%d%s" % (n, "".join(f"[s{i}]" for i in range(n)))]
+        for i, (start, end, x, y) in enumerate(shots):
             # Open-ended first and last parts, so no frame is lost at the edges.
-            trim = ([f"start={seg.start_time}"] if i else []) + (
-                [f"end={seg.end_time}"] if i < n - 1 else [])
-            parts.append(
-                f"[s{i}]trim={':'.join(trim) or 'start=0'},setpts=PTS-STARTPTS,"
-                f"crop={plan.crop_width}:{plan.crop_height}:{seg.x}:{seg.y},"
-                f"scale=1080:1920:flags=lanczos,setsar=1[v{i}]"
-            )
-        if segments:
-            parts.append("".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[v]")
+            trim = ([f"start={start}"] if i else []) + ([f"end={end}"] if i < n - 1 else [])
+            head = f"[s{i}]trim={':'.join(trim) or 'start=0'},setpts=PTS-STARTPTS"
+            if x is None:  # whole shot over a blurred copy of itself
+                parts += [
+                    f"{head},split[a{i}][b{i}]",
+                    f"[a{i}]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
+                    f"gblur=sigma=12,scale=1080:1920,setsar=1[bg{i}]",
+                    f"[b{i}]crop='min(iw,ih*4/3)':ih,scale=1080:-2,setsar=1[fg{i}]",
+                    f"[bg{i}][fg{i}]overlay=0:(H-h)/2,format=yuv420p[v{i}]",
+                ]
+            else:
+                parts.append(f"{head},crop={size[0]}:{size[1]}:{x}:{y},"
+                             f"scale=1080:1920:flags=lanczos,setsar=1,format=yuv420p[v{i}]")
+        parts.append("".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[v]")
         inputs, last = ["-i", cut], "v"
         if words is not None:
             import captions
