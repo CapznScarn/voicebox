@@ -1,0 +1,4 @@
+# mediapipe 0.10.21 declares numpy<2 but runs on 2.x, which whisperx needs.
+numpy>=2.0.2,<2.3
+opencv-python<5
+opencv-contrib-python<5
