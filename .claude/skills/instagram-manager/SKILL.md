@@ -15,10 +15,10 @@ python3 $CLI post --video-url https://... --caption "..."   # preview only
 ## Setup
 
 1. The Instagram account must be Professional (Creator or Business).
-2. The user creates an app at developers.facebook.com with the Instagram API with Instagram Login, adds their own account, and generates a token with `instagram_business_basic`, `instagram_business_manage_insights` and `instagram_business_content_publish`.
-3. In a cloud session, save the token as a network secret: host `graph.instagram.com`, header `Authorization`, prefix `Bearer`. Elsewhere set `IG_ACCESS_TOKEN`. Never put it in chat, a file or a commit.
-
-Long-lived tokens expire after about 60 days; the user then generates a new one.
+2. Meta closed Instagram Login to newer apps, so this uses Unified Login. The user creates a Meta app with the Instagram use case and connects it to their business portfolio.
+3. In Business settings they add the Instagram account to the portfolio, create a system user, assign it the app and the Instagram account, and generate a token with `instagram_basic`, `instagram_manage_insights` and `instagram_content_publish`.
+4. `IG_USER_ID` is the numeric Instagram account id. It is not secret.
+5. In a cloud session, save the token as a network secret: host `graph.facebook.com`, header `Authorization`, prefix `Bearer`. Elsewhere set `IG_ACCESS_TOKEN`. Never put it in chat, a file or a commit.
 
 ## Analysing
 
@@ -36,7 +36,7 @@ Long-lived tokens expire after about 60 days; the user then generates a new one.
 
 ## Automatic posting
 
-`scripts/autopost.py init DIR` sets up a queue repository whose GitHub Actions workflow runs hourly, so no computer or Claude session has to be on. The user stores the token there as the Actions secret `IG_ACCESS_TOKEN`. Use a private repository: queued videos are visible to anyone who can see it.
+`scripts/autopost.py init DIR` sets up a queue repository whose GitHub Actions workflow runs hourly, so no computer or Claude session has to be on. The user stores the token there as the Actions secret `IG_ACCESS_TOKEN` and the account id as the Actions variable `IG_USER_ID`. Use a private repository: queued videos are visible to anyone who can see it.
 
 Inside that repository:
 

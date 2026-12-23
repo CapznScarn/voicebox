@@ -5,7 +5,8 @@
   report [--limit 50]                rank posts against the account's own median
   post --video-url URL --caption T   check a reel; add --publish to make it public
 
-Uses only the standard library and the Instagram API with Instagram Login.
+Uses only the standard library and the Instagram API with Unified Login
+(graph.facebook.com and a system user token). Set IG_USER_ID to the account's numeric id.
 """
 import argparse
 import csv
@@ -35,7 +36,7 @@ class PublishUnknown(Exception):
 
 
 def call(method, path, **params):
-    base = os.environ.get("IG_API_URL", "https://graph.instagram.com").rstrip("/")
+    base = os.environ.get("IG_API_URL", "https://graph.facebook.com").rstrip("/")
     # In a cloud session the proxy replaces this placeholder with the saved network secret.
     token = os.environ.get("IG_ACCESS_TOKEN", "placeholder")
     data = urllib.parse.urlencode(params)
@@ -56,15 +57,23 @@ def call(method, path, **params):
         raise ApiError(f"{method} {path}: {e.reason}") from None
 
 
+def user_id():
+    # "me" is the system user here, not the Instagram account.
+    value = os.environ.get("IG_USER_ID", "").strip()
+    if not value.isdigit():
+        raise ApiError("Set IG_USER_ID to the Instagram account's numeric id (Business settings > Instagram accounts).")
+    return value
+
+
 def account():
-    return call("GET", "me", fields="user_id,username,account_type,followers_count,media_count")
+    return call("GET", user_id(), fields="id,username,followers_count,media_count")
 
 
 def list_media(limit):
     fields = "id,caption,media_type,media_product_type,permalink,timestamp"
     items, after = [], None
     while len(items) < limit:
-        page = call("GET", "me/media", fields=fields, limit=min(50, limit - len(items)),
+        page = call("GET", f"{user_id()}/media", fields=fields, limit=min(50, limit - len(items)),
                     **({"after": after} if after else {}))
         items += page.get("data", [])
         paging = page.get("paging", {})
@@ -151,7 +160,7 @@ def report(args):
 
 def publish_reel(video_url, caption, wait=10, max_checks=60):
     """Publish and return the media id. ApiError means nothing went live."""
-    box = call("POST", "me/media", media_type="REELS", video_url=video_url, caption=caption)["id"]
+    box = call("POST", f"{user_id()}/media", media_type="REELS", video_url=video_url, caption=caption)["id"]
     for _ in range(max_checks):
         state = call("GET", box, fields="status_code,status")
         if state["status_code"] == "FINISHED":
@@ -162,7 +171,7 @@ def publish_reel(video_url, caption, wait=10, max_checks=60):
     else:
         raise ApiError("Instagram is still processing the video; nothing was published.")
     try:
-        return call("POST", "me/media_publish", creation_id=box)["id"]
+        return call("POST", f"{user_id()}/media_publish", creation_id=box)["id"]
     except Exception as e:
         raise PublishUnknown(str(e)) from e
 
