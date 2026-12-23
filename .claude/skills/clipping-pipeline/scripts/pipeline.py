@@ -92,6 +92,7 @@ def find(video, args, outdir=None):
             "end": round(clip.end_time, 3),
             "duration": round(clip.end_time - clip.start_time, 3),
             "text": transcript.text[clip.start_char:clip.end_char].strip(),
+            "hook": "",
         }
         for n, clip in enumerate(sorted(found, key=lambda c: (c.start_time, c.end_time)), 1)
     ]
@@ -103,6 +104,9 @@ def find(video, args, outdir=None):
         "rendered": [],
     }
     path = (outdir or video.parent) / "clips.json"
+    words = [{"word": w["word"], "start": w["start_time"], "end": w["end_time"]}
+             for w in transcript.get_word_info()]
+    (path.parent / "words.json").write_text(json.dumps(words, ensure_ascii=False))
     save(path, manifest)
     print(f"{len(clips)} candidate(s), suggested {manifest['suggested']} -> {path}")
     if not clips:
@@ -136,16 +140,29 @@ def crop_plan(clip_path, hf_token):
     return crops
 
 
-def render_clip(source, clip, out, hf_token):
+def render_clip(source, clip, out, hf_token, words, layout):
     cut = out.with_suffix(".cut.mp4")
+    extras = []
     try:
         ffmpeg("-ss", clip["start"], "-t", clip["duration"], "-i", source,
                "-map", "0:v:0", "-map", "0:a:0", "-c:v", "libx264", "-crf", 16,
                "-preset", "veryfast", "-c:a", "aac", "-b:a", "192k", cut)
-        plan = crop_plan(cut, hf_token)
-        n = len(plan.segments)
-        parts = ["[0:v]split=%d%s" % (n, "".join(f"[s{i}]" for i in range(n)))]
-        for i, seg in enumerate(plan.segments):
+        segments = []
+        if layout == "fit":
+            # Whole frame over a blurred copy of itself.
+            parts = [
+                "[0:v]split[a][b]",
+                "[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
+                "gblur=sigma=12,scale=1080:1920,setsar=1[bg]",
+                "[b]crop='min(iw,ih*4/3)':ih,scale=1080:-2,setsar=1[fg]",
+                "[bg][fg]overlay=0:(H-h)/2[v]",
+            ]
+        else:
+            plan = crop_plan(cut, hf_token)
+            segments = plan.segments
+            n = len(segments)
+            parts = ["[0:v]split=%d%s" % (n, "".join(f"[s{i}]" for i in range(n)))]
+        for i, seg in enumerate(segments):
             # Open-ended first and last parts, so no frame is lost at the edges.
             trim = ([f"start={seg.start_time}"] if i else []) + (
                 [f"end={seg.end_time}"] if i < n - 1 else [])
@@ -154,16 +171,37 @@ def render_clip(source, clip, out, hf_token):
                 f"crop={plan.crop_width}:{plan.crop_height}:{seg.x}:{seg.y},"
                 f"scale=1080:1920:flags=lanczos,setsar=1[v{i}]"
             )
-        parts.append("".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[v]")
+        if segments:
+            parts.append("".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[v]")
+        inputs, last = ["-i", cut], "v"
+        if words is not None:
+            import captions
+
+            fonts = Path(sys.prefix) / "fonts"
+            spoken = [w for w in words if w["start"] is not None and w["end"] is not None
+                      and w["start"] >= clip["start"] - 0.05 and w["end"] <= clip["end"] + 0.3]
+            ass = out.with_suffix(".ass")
+            extras.append(ass)
+            ass.write_text(captions.ass(spoken, clip["start"], clip["duration"]))
+            parts.append(f"[{last}]ass=filename='{ass}':fontsdir='{fonts}'[c]")
+            last = "c"
+            if clip.get("hook"):
+                png = out.with_suffix(".hook.png")
+                extras.append(png)
+                captions.hook_image(clip["hook"], fonts, png)
+                inputs += ["-i", png]
+                parts.append(f"[{last}][1:v]overlay=(W-w)/2:107[h]")
+                last = "h"
         # The audio is kept whole, so crop changes cannot click or drift.
-        ffmpeg("-i", cut, "-filter_complex", ";".join(parts), "-map", "[v]", "-map", "0:a",
+        ffmpeg(*inputs, "-filter_complex", ";".join(parts), "-map", f"[{last}]", "-map", "0:a",
                "-c:v", "libx264", "-crf", 19, "-preset", "medium", "-pix_fmt", "yuv420p",
                "-c:a", "copy", "-movflags", "+faststart", out)
     finally:
-        cut.unlink(missing_ok=True)
+        for tmp in [cut, *extras]:
+            tmp.unlink(missing_ok=True)
 
 
-def render(path, ids=None):
+def render(path, ids=None, captions=True, layout="crop"):
     path = Path(path).resolve()
     manifest = json.loads(path.read_text())
     by_id = {c["id"]: c for c in manifest["clips"]}
@@ -172,10 +210,12 @@ def render(path, ids=None):
     if unknown:
         sys.exit(f"No such clip id: {unknown}")
     allow_bundled_vad()
-    manifest["rendered"] = []
+    words = json.loads((path.parent / "words.json").read_text()) if captions else None
+    manifest["rendered"] = [r for r in manifest["rendered"] if r["id"] not in ids]
     for i in ids:
         out = path.parent / f"clip_{i:02d}.mp4"
-        render_clip(manifest["source"], by_id[i], out, os.environ.get("HF_TOKEN"))
+        render_clip(manifest["source"], by_id[i], out, os.environ.get("HF_TOKEN"), words,
+                    by_id[i].get("layout", layout))
         # Fill in title and caption before `post`.
         manifest["rendered"].append({"id": i, "file": str(out), "title": "", "caption": ""})
         save(path, manifest)
@@ -291,8 +331,12 @@ def main():
     default_dir = root / "output" / datetime.now().strftime("%Y%m%d-%H%M%S")
     cmd("fetch", "url").add_argument("--dir", type=Path, default=default_dir)
     find_options(cmd("find", "video"))
-    cmd("render", "manifest").add_argument("--pick", type=lambda s: [int(x) for x in s.split(",")],
-                                           help="clip ids, e.g. 2,5,7 (default: suggested)")
+    p = cmd("render", "manifest")
+    p.add_argument("--pick", type=lambda s: [int(x) for x in s.split(",")],
+                   help="clip ids, e.g. 2,5,7 (default: suggested)")
+    p.add_argument("--no-captions", action="store_true", help="skip captions and hook box")
+    p.add_argument("--layout", choices=["crop", "fit"], default="crop",
+                   help="crop: fill the frame, following faces; fit: whole shot over a blurred background")
     cmd("channels")
     p = cmd("post", "manifest")
     p.add_argument("--channels", required=True, type=lambda s: s.split(","), help="Postiz channel ids")
@@ -310,7 +354,7 @@ def main():
     elif args.cmd == "find":
         find(args.video, args)
     elif args.cmd == "render":
-        render(args.manifest, args.pick)
+        render(args.manifest, args.pick, not args.no_captions, args.layout)
     elif args.cmd == "channels":
         for c in Postiz().channels():
             print(c["id"], c["identifier"], c["name"], "(disabled)" if c.get("disabled") else "")

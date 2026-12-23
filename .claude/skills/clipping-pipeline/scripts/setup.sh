@@ -33,7 +33,7 @@ for job in $(jobs -p); do wait "$job"; done
 
 [ -x "$ROOT/.venv/bin/python" ] || uv venv -q --python 3.11 "$ROOT/.venv"
 uv pip install -q --python "$ROOT/.venv/bin/python" --overrides "$HERE/overrides.txt" \
-  "$ROOT/yt-dlp[default]" "$ROOT/clipsai" \
+  "$ROOT/yt-dlp[default]" "$ROOT/clipsai" fonttools pillow \
   'whisperx==3.4.5' 'pyannote.audio==3.4.0' 'mediapipe==0.10.21' \
   'torch==2.8.0' 'setuptools<81' requests
 
@@ -44,6 +44,28 @@ if [ ! -d "$NLTK_DIR/punkt_tab" ]; then
   curl -fsSL -o "$NLTK_DIR/punkt_tab.zip" \
     https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/tokenizers/punkt_tab.zip
   unzip -qo "$NLTK_DIR/punkt_tab.zip" -d "$NLTK_DIR"
+fi
+
+# Montserrat (OFL) for captions. The npm package ships woff2; libass needs ttf.
+FONTS="$ROOT/.venv/fonts"
+if [ ! -f "$FONTS/Montserrat-Bold.ttf" ]; then
+  mkdir -p "$FONTS"
+  TMP="$(mktemp -d)"
+  curl -fsSL https://registry.npmjs.org/@fontsource/montserrat/-/montserrat-5.3.1.tgz | tar xz -C "$TMP"
+  "$ROOT/.venv/bin/python" - "$TMP/package/files" "$FONTS" <<'PY'
+import sys
+from fontTools.ttLib import TTFont
+for weight, name in ((900, "Black"), (700, "Bold")):
+    font = TTFont(f"{sys.argv[1]}/montserrat-latin-{weight}-normal.woff")
+    font.flavor = None
+    for record in list(font["name"].names):
+        if record.nameID in (16, 17, 21, 22):
+            font["name"].removeNames(nameID=record.nameID)
+    for name_id, value in ((1, f"Montserrat {name}"), (2, "Regular"), (4, f"Montserrat {name}"), (6, f"Montserrat-{name}")):
+        font["name"].setName(value, name_id, 3, 1, 0x409)
+    font.save(f"{sys.argv[2]}/Montserrat-{name}.ttf")
+PY
+  rm -rf "$TMP"
 fi
 
 if [ "${1:-}" = "--with-postiz" ]; then

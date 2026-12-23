@@ -26,7 +26,8 @@ CLI=.claude/skills/clipping-pipeline/scripts/pipeline.py
 1. **Download:** `$PY $CLI fetch "<url>"` prints the file path. Only use videos the user owns or may reuse; ask if unclear.
 2. **Find clips:** `$PY $CLI find <video>` writes `clips.json` beside the video. Options: `--model small`, `--lang ur`, `--min-seconds 15`, `--max-seconds 60`, `--max-clips 5`.
 3. **Choose:** ClipsAI splits by topic and gives no score, and `suggested` only goes by length. Read each candidate's `text` and pick the ones with a strong opening and a complete thought.
-4. **Render:** `$PY $CLI render <clips.json> --pick 2,5,7` writes 1080x1920 files. Check a frame of each before moving on.
+   Then write a short `hook` for each picked clip in `clips.json` (one line, emoji allowed); it goes in the white box at the top.
+4. **Render:** `$PY $CLI render <clips.json> --pick 2,5,7` writes 1080x1920 files with word-by-word captions. `--layout fit` shows the whole shot over a blurred background (or set `"layout": "fit"` on one clip); `--no-captions` skips captions and hook. Check a frame of each before moving on.
 5. **Write copy:** fill in `title` and `caption` for each entry under `rendered` in `clips.json`.
 6. **Queue:** `$PY $CLI channels` lists channel ids, then
    `$PY $CLI post <clips.json> --channels <id>,<id> --start 2027-01-05T18:00 --every-hours 24`.
