@@ -368,7 +368,8 @@ def render():
     with ProcessPoolExecutor(4) as ex: segs = list(ex.map(segment, jobs))
     (FR / "list.txt").write_text("".join(f"file '{p}'\n" for p in segs))
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(FR / "list.txt"),
-                    "-i", str(FR / "mix.wav"), "-c:v", "copy", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", str(SR),
+                    "-i", str(FR / "mix.wav"), "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-maxrate", "9M", "-bufsize", "18M",
+                    "-vf", "hqdn3d=3:3:4:4", "-pix_fmt", "yuv420p", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", str(SR),
                     "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(OUT)], check=True)
     print(OUT, n, "frames")
 
