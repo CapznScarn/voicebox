@@ -20,6 +20,10 @@ from pathlib import Path
 os.environ.setdefault("NLTK_DATA", str(Path(sys.prefix) / "nltk_data"))
 
 
+CAPTION_MODEL = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+_caption_model = None
+
+
 def fetch(url, workdir):
     workdir.mkdir(parents=True, exist_ok=True)
     cmd = [
@@ -104,9 +108,6 @@ def find(video, args, outdir=None):
         "rendered": [],
     }
     path = (outdir or video.parent) / "clips.json"
-    words = [{"word": w["word"], "start": w["start_time"], "end": w["end_time"]}
-             for w in transcript.get_word_info()]
-    (path.parent / "words.json").write_text(json.dumps(words, ensure_ascii=False))
     save(path, manifest)
     print(f"{len(clips)} candidate(s), suggested {manifest['suggested']} -> {path}")
     if not clips:
@@ -164,9 +165,28 @@ def crop_plan(clip_path, hf_token):
     return shots, [crops.crop_width, crops.crop_height]
 
 
-def render_clip(source, clip, out, hf_token, words, layout):
+def caption_words(media, language):
+    """Word times for one clip, straight from Whisper.
+
+    WhisperX's voice filter drops speech in noisy scenes and shifts the words around the gap,
+    which is fine for finding clips but not for captions.
+    """
+    global _caption_model
+    from faster_whisper import WhisperModel
+
+    if _caption_model is None:
+        _caption_model = WhisperModel(CAPTION_MODEL, device="auto", compute_type="int8")
+    segments, _ = _caption_model.transcribe(
+        str(media), language=language, word_timestamps=True, vad_filter=False,
+        condition_on_previous_text=False)
+    return [{"word": w.word.strip(), "start": round(float(w.start), 3), "end": round(float(w.end), 3)}
+            for seg in segments for w in seg.words]
+
+
+def render_clip(source, clip, out, hf_token, language, layout, with_captions):
     cut = out.with_suffix(".cut.mp4")
     extras = []
+    clip["duration"] = round(clip["end"] - clip["start"], 3)
     try:
         ffmpeg("-ss", clip["start"], "-t", clip["duration"], "-i", source,
                "-map", "0:v:0", "-map", "0:a:0", "-c:v", "libx264", "-crf", 16,
@@ -197,15 +217,15 @@ def render_clip(source, clip, out, hf_token, words, layout):
                              f"scale=1080:1920:flags=lanczos,setsar=1,format=yuv420p[v{i}]")
         parts.append("".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[v]")
         inputs, last = ["-i", cut], "v"
-        if words is not None:
+        if with_captions:
             import captions
 
             fonts = Path(sys.prefix) / "fonts"
-            spoken = [w for w in words if w["start"] is not None and w["end"] is not None
-                      and w["start"] >= clip["start"] - 0.05 and w["end"] <= clip["end"] + 0.3]
+            if clip.get("words") is None:
+                clip["words"] = caption_words(cut, language)
             ass = out.with_suffix(".ass")
             extras.append(ass)
-            ass.write_text(captions.ass(spoken, clip["start"], clip["duration"]))
+            ass.write_text(captions.ass(clip["words"], 0, clip["duration"]))
             parts.append(f"[{last}]ass=filename='{ass}':fontsdir='{fonts}'[c]")
             last = "c"
             if clip.get("hook"):
@@ -233,12 +253,11 @@ def render(path, ids=None, captions=True, layout="crop"):
     if unknown:
         sys.exit(f"No such clip id: {unknown}")
     allow_bundled_vad()
-    words = json.loads((path.parent / "words.json").read_text()) if captions else None
     manifest["rendered"] = [r for r in manifest["rendered"] if r["id"] not in ids]
     for i in ids:
         out = path.parent / f"clip_{i:02d}.mp4"
-        render_clip(manifest["source"], by_id[i], out, os.environ.get("HF_TOKEN"), words,
-                    by_id[i].get("layout", layout))
+        render_clip(manifest["source"], by_id[i], out, os.environ.get("HF_TOKEN"),
+                    manifest["language"], by_id[i].get("layout", layout), captions)
         # Fill in title and caption before `post`.
         manifest["rendered"].append({"id": i, "file": str(out), "title": "", "caption": ""})
         save(path, manifest)
