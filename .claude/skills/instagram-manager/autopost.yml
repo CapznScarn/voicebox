@@ -1,0 +1,39 @@
+name: autopost
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: autopost
+  cancel-in-progress: false
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - id: claim
+        run: python3 scripts/autopost.py claim
+      # Pushed before publishing: if this fails, nothing is posted.
+      - name: Save claim
+        if: steps.claim.outputs.claimed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Claim reel" queue.json
+          git push
+      - name: Publish
+        if: steps.claim.outputs.claimed == 'true'
+        env:
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/autopost.py publish
+      - name: Save result
+        if: always() && steps.claim.outputs.claimed == 'true'
+        run: |
+          git diff --quiet queue.json && exit 0
+          git commit -m "Record result" queue.json
+          git pull --rebase
+          git push

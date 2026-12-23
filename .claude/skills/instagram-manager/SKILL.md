@@ -33,3 +33,23 @@ Long-lived tokens expire after about 60 days; the user then generates a new one.
 - `--publish` makes the reel public. Use it only after the user has approved that video and caption, or has clearly turned on automatic posting.
 - The video must be at a public https link that Instagram can fetch. Music must already be in the video.
 - If publishing fails at the last step, check the account before retrying, so it is not posted twice.
+
+## Automatic posting
+
+`scripts/autopost.py init DIR` sets up a queue repository whose GitHub Actions workflow runs hourly, so no computer or Claude session has to be on. The user stores the token there as the Actions secret `IG_ACCESS_TOKEN`. Use a private repository: queued videos are visible to anyone who can see it.
+
+Inside that repository:
+
+```bash
+python3 scripts/autopost.py add reel.mp4 --caption "..." --at 2027-01-05T20:00+05:00
+python3 scripts/autopost.py list
+python3 scripts/autopost.py approve <id>    # only after the user approved it, or turned on full automation
+```
+
+Commit and push after each change. At most one reel goes out per run, at least 4 hours apart. GitHub may start runs late.
+
+| Status | Meaning |
+| --- | --- |
+| `waiting_approval` | never posted until approved |
+| `failed` | nothing went live; fix the cause, approve again |
+| `unknown`, or stuck in `publishing` | may be live: check Instagram before changing it by hand |

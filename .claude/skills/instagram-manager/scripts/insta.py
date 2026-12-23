@@ -30,6 +30,10 @@ class ApiError(Exception):
     pass
 
 
+class PublishUnknown(Exception):
+    """The publish request failed, but the reel may be live. Never retry blindly."""
+
+
 def call(method, path, **params):
     base = os.environ.get("IG_API_URL", "https://graph.instagram.com").rstrip("/")
     # In a cloud session the proxy replaces this placeholder with the saved network secret.
@@ -145,6 +149,24 @@ def report(args):
     print(f"\nSaved: {out}")
 
 
+def publish_reel(video_url, caption, wait=10, max_checks=60):
+    """Publish and return the media id. ApiError means nothing went live."""
+    box = call("POST", "me/media", media_type="REELS", video_url=video_url, caption=caption)["id"]
+    for _ in range(max_checks):
+        state = call("GET", box, fields="status_code,status")
+        if state["status_code"] == "FINISHED":
+            break
+        if state["status_code"] in ("ERROR", "EXPIRED"):
+            raise ApiError(f"Instagram could not process the video: {state.get('status')}")
+        time.sleep(wait)
+    else:
+        raise ApiError("Instagram is still processing the video; nothing was published.")
+    try:
+        return call("POST", "me/media_publish", creation_id=box)["id"]
+    except Exception as e:
+        raise PublishUnknown(str(e)) from e
+
+
 def post(args):
     if urllib.parse.urlparse(args.video_url).scheme != "https":
         sys.exit("--video-url must be a public https link.")
@@ -155,22 +177,10 @@ def post(args):
     if not args.publish:
         print("\nNothing was posted. Add --publish once the owner has approved this.")
         return
-    box = call("POST", "me/media", media_type="REELS", video_url=args.video_url, caption=args.caption)["id"]
-    for _ in range(args.max_checks):
-        state = call("GET", box, fields="status_code,status")
-        if state["status_code"] == "FINISHED":
-            break
-        if state["status_code"] in ("ERROR", "EXPIRED"):
-            sys.exit(f"Instagram could not process the video: {state.get('status')}")
-        time.sleep(args.wait)
-    else:
-        sys.exit("Instagram is still processing the video; nothing was published.")
     try:
-        media_id = call("POST", "me/media_publish", creation_id=box)["id"]
-    except ApiError as e:
-        # The request may have gone through, so a blind retry could post twice.
+        print("Published, media id", publish_reel(args.video_url, args.caption, args.wait, args.max_checks))
+    except PublishUnknown as e:
         sys.exit(f"{e}\nCheck the account before trying again: the reel may already be live.")
-    print("Published, media id", media_id)
 
 
 def main():
